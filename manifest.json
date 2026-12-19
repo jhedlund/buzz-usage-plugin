@@ -1,0 +1,12 @@
+{
+  "id": "jhedlund.usage-hud",
+  "name": "AI Usage",
+  "apiVersion": 1,
+  "description": "Claude Code and Codex usage limits in a sidebar card, read from the ai-usage-hud tray app's cache files.",
+  "host": {
+    "files": true
+  },
+  "updates": {
+    "defaultEnabled": true
+  }
+}
