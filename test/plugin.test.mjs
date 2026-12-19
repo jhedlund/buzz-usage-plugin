@@ -85,8 +85,8 @@ test("an expired Codex window reads 0 on the card's own clock", () => {
   assert.equal(v.codex.rows[0].pct, 0);
   assert.equal(v.codex.rows[0].note.startsWith("reset 1m ago"), true);
   assert.equal(v.bars[1].pct, 28);
-  // readAt is T0 - 30m; the month/day assumes a US or nearby zone.
-  assert.ok(v.codex.rows[0].note.endsWith(" 17 " + hhmm(T0 - 30 * min)));
+  // readAt is T0 - 30m, shown as a local date, so the day depends on the zone.
+  assert.ok(v.codex.rows[0].note.endsWith(` ${new Date(T0 - 30 * min).getDate()} ` + hhmm(T0 - 30 * min)));
 });
 
 test("staleness: panel label after 1.5x interval, hollow bar after 2x nominal", () => {
