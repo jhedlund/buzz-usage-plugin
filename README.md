@@ -9,10 +9,32 @@ when its figure is stale. The header shows each bar's percentage, so a
 collapsed card still gives the overview; expand it for every limit with its
 reset countdown.
 
-> **Current state:** this release reads the cache files written by the
-> Windows ai-usage-hud tray
-> app (`%LOCALAPPDATA%\ClaudeUsageHud\`), so the tray must be running. Built-in
-> collection (no tray) and showing another device's usage are in progress.
+## Where the numbers come from
+
+The card asks the same endpoints the CLIs use, with the sign-in each CLI
+already keeps on this device:
+
+| Vendor | Sign-in read | Endpoint |
+|---|---|---|
+| Claude Code | `~/.claude/.credentials.json` | `api.anthropic.com/api/oauth/usage` |
+| Codex | Buzz's own Codex home, then `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage` |
+
+The token is read fresh for each request and sent only in that request's
+`Authorization` header. It is never stored, logged or shown. The card keeps
+only the percentages and reset times, in this Buzz's local storage.
+
+A vendor with no sign-in on this device is left out. Each CLI refreshes its own
+token, so after a long spell without Claude Code or Codex running the card
+says the sign-in expired and keeps the last figures with their time.
+
+**Polling.** Every 3 minutes per vendor, doubling up to 30 minutes after a
+rate-limit answer and stepping back down after each success. The Claude
+endpoint allows about one successful call per 141 s per account, shared with
+every Claude Code session, including `/usage`. So don't run anything else
+that polls it, such as the ai-usage-hud tray app, beside this card.
+
+**Platforms.** Windows and Linux. On macOS Claude Code keeps its token in the
+Keychain, so only Codex shows there.
 
 ## Install
 
@@ -28,7 +50,7 @@ Browse** and pick the `dist` folder.
 ## Develop
 
 ```sh
-npm test         # node --test on the card's pure rules (src/plugin.js)
+npm test         # node --test: schedule, sources, collector (fake host) and view rules
 npm run build    # dist/: one self-contained plugin.js and manifest.json
 ```
 

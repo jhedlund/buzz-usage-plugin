@@ -10,7 +10,7 @@ export default defineConfig({
   build: {
     // Readable output: the release branch is what Buzz installs, so keep it reviewable.
     minify: false,
-    lib: { entry: 'src/plugin.js', formats: ['es'], fileName: () => 'plugin.js' },
+    lib: { entry: 'src/index.js', formats: ['es'], fileName: () => 'plugin.js' },
     rolldownOptions: { output: { codeSplitting: false } },
   },
   plugins: [{
