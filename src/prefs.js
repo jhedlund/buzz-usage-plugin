@@ -1,7 +1,10 @@
 // This device's choices, kept in localStorage (there is no plugin storage
 // API) and offered on the Settings card.
 // - source: "builtin" collects here; "remote" shows another device's snapshot.
-// - share: a builtin device publishes its reading for the account's others.
+// - share: a builtin device publishes its reading for the account's others,
+//   only in shareScope ("relay scope|viewer"), the community it was turned on
+//   in. pendingWithdrawals: [{ scope, deviceId }] snapshots left in scopes
+//   this device stopped sharing in, deleted when each is selected again.
 // - remoteDevice: the device a remote view shows; unset means the newest one.
 
 export const PREFS_KEY = "jhedlund.usage-hud.prefs.v1";
@@ -25,6 +28,8 @@ export function initialPrefs(probe, id, platform = "") {
   return {
     source: probe.claude || probe.codex ? "builtin" : "remote",
     share: false,
+    shareScope: null,
+    pendingWithdrawals: [],
     deviceId: id,
     deviceName: defaultName(id, platform),
     remoteDevice: null,
@@ -43,6 +48,10 @@ export function parsePrefs(text) {
   return {
     source: v.source === "remote" ? "remote" : "builtin",
     share: v.share === true,
+    shareScope: typeof v.shareScope === "string" && v.shareScope ? v.shareScope : null,
+    pendingWithdrawals: Array.isArray(v.pendingWithdrawals)
+      ? v.pendingWithdrawals.filter((w) => typeof w?.scope === "string" && typeof w?.deviceId === "string")
+      : [],
     deviceId: v.deviceId,
     deviceName: cleanName(v.deviceName) || defaultName(v.deviceId, ""),
     remoteDevice: typeof v.remoteDevice === "string" && v.remoteDevice ? v.remoteDevice : null,

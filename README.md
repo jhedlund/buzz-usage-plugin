@@ -48,13 +48,18 @@ of your devices collects. In **Settings → AI usage**:
 
 The collecting device publishes a small record: its name, the percentages and
 reset times, and when it read them. Never a sign-in. The record goes to a
-private channel only you are in, in the community selected at the time, so
-both devices need the same community selected. It is published when a
+private channel only you are in, in the community selected when you turn
+sharing on. The device shares only while that community is selected, and the
+device showing it needs the same community selected; otherwise it shows the
+figures as not live after 30 minutes. **Share here instead** in Settings moves
+sharing to the community you are in, and the old record is removed the next
+time that community is selected. It is published when a
 whole-number percentage, a reset time or staleness changes, at most every
 3 minutes, and at least every 15 minutes, so a viewer can tell the device is
 still running. A reading more than 30 minutes old shows as not live. Every
 publish is a kept revision on the relay: roughly 100 to 300 a day per sharing
-device. Turning sharing off withdraws the record.
+device. Turning sharing off withdraws the record; if the relay can't be
+reached then, Settings shows the removal as pending until it goes through.
 
 A first run picks **This device** when it finds a Claude Code or Codex sign-in,
 and **Another of my devices** otherwise.

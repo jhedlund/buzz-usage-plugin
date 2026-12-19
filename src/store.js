@@ -16,18 +16,44 @@ const CHECK_MS = 20_000; // how often to see whether a poll or publish is due
 const TICK_MS = 60_000; // countdowns move by the minute
 const REMOTE_MS = 60_000; // how often a remote view reads the snapshot
 const RELIST_MS = 15 * 60_000; // how often an unpinned remote view looks for a newer device
-const RETRY_MS = 60_000; // after a failed publish
-const PUBLISHED_KEY = "jhedlund.usage-hud.share.v1";
+const RETRY_MS = 60_000; // after a failed publish or withdrawal
+const CACHE_KEY = "jhedlund.usage-hud.published.v1";
+const WRITE_MS = 20_000;
 
 const defaultLocks = () => globalThis.navigator?.locks ?? null;
 
-function readPublished(storage) {
+// The last publish, { scope, at, key }, for the 180 s floor and the change
+// check. Only good for the scope it names; cleared when that scope's snapshot
+// is withdrawn or the pin moves, so a new pin publishes at once.
+function readCache(storage, scope) {
   try {
-    const v = JSON.parse(storage.getItem(PUBLISHED_KEY) ?? "null");
-    return v && typeof v.at === "number" ? v : null;
+    const v = JSON.parse(storage.getItem(CACHE_KEY) ?? "null");
+    return v && v.scope === scope && typeof v.at === "number" ? v : null;
   } catch {
     return null;
   }
+}
+const clearCache = (storage) => {
+  try {
+    storage.removeItem(CACHE_KEY);
+  } catch {
+    // nothing to clear
+  }
+};
+
+/** Pinning sharing to `scope`: a pin and a pending withdrawal never name the same scope. */
+export function pinTo(prefs, scope) {
+  const pending = prefs.pendingWithdrawals.filter((w) => w.scope !== scope);
+  if (prefs.shareScope && prefs.shareScope !== scope)
+    pending.push({ scope: prefs.shareScope, deviceId: prefs.deviceId });
+  return { ...prefs, share: true, shareScope: scope, pendingWithdrawals: pending };
+}
+
+/** Stopping sharing: the pinned scope's snapshot is owed a withdrawal. */
+export function unpin(prefs) {
+  const pending = prefs.pendingWithdrawals.filter((w) => w.scope !== prefs.shareScope);
+  if (prefs.shareScope) pending.push({ scope: prefs.shareScope, deviceId: prefs.deviceId });
+  return { ...prefs, share: false, shareScope: null, pendingWithdrawals: pending };
 }
 
 export function createStore({
@@ -48,16 +74,17 @@ export function createStore({
   let prefs = loadPrefs(storage);
   let remote = { status: "loading", snapshot: null };
   let picked = null; // { id, at }: the device an unpinned remote view settled on
-  let publishError = 0; // when the last publish failed
+  const failedAt = {}; // ledger key -> when its last write failed
   let stores = new WeakMap(); // relay session -> shareStore
 
   const records = () => Object.fromEntries(collectors.map((c) => [c.key, c.collector.record()]));
   const state = () => (prefs?.source === "remote" ? { remote } : records());
-  let snapshot = { state: state(), now: clock(), prefs };
+  const currentScope = () => share()?.key ?? null;
+  let snapshot = { state: state(), now: clock(), prefs, scope: null };
   const listeners = new Set();
 
   const publish = () => {
-    snapshot = { state: state(), now: clock(), prefs };
+    snapshot = { state: state(), now: clock(), prefs, scope: currentScope() };
     for (const listener of listeners) listener();
   };
 
@@ -72,7 +99,7 @@ export function createStore({
       store = shareStore(snap.session, viewer);
       stores.set(snap.session, store);
     }
-    return { store, scope: snap.scope ?? "" };
+    return { store, key: `${snap.scope ?? ""}|${viewer}` };
   }
 
   async function ensurePrefs() {
@@ -85,46 +112,94 @@ export function createStore({
     publish();
   }
 
-  let publishing = false;
-  async function publishShare() {
-    if (prefs?.source !== "builtin" || !prefs.share || publishing) return;
-    const now = clock();
-    if (now - publishError < RETRY_MS) return;
-    const target = share();
-    if (!target) return;
-    const view = deriveView(records(), now);
-    const next = buildSnapshot({ id: prefs.deviceId, name: prefs.deviceName }, records(), view, now);
-    const last = readPublished(storage);
-    const moved = last && last.scope !== target.scope; // another community selected
-    if (!moved && !shouldPublish(last, next, now)) return;
-    const run = async () => {
-      // Another window may have published while this one waited.
-      const again = readPublished(storage);
-      if (again && again.scope === target.scope && !shouldPublish(again, next, now)) return;
-      try {
-        await target.store.publish(next, AbortSignal.timeout(20_000));
-        storage.setItem(PUBLISHED_KEY, JSON.stringify({ key: snapshotKey(next), at: now, scope: target.scope }));
-      } catch {
-        publishError = now;
-      }
-    };
-    publishing = true;
+  // Publishing and withdrawing run one at a time across windows (Web Lock)
+  // and in this window (`syncing`); a request that arrives meanwhile runs
+  // again afterwards, so the last choice always wins.
+  let syncing = false;
+  let rerun = false;
+  async function sync() {
+    if (syncing) {
+      rerun = true;
+      return;
+    }
+    syncing = true;
     try {
-      if (locks) await locks.request("jhedlund.usage-hud.publish", { ifAvailable: true }, (lock) => lock && run());
-      else await run();
+      do {
+        rerun = false;
+        // Waits for the lock: a withdrawal must never be dropped.
+        if (locks) await locks.request("jhedlund.usage-hud.publish", () => syncOnce());
+        else await syncOnce();
+      } while (rerun);
     } finally {
-      publishing = false;
+      syncing = false;
+      publish();
     }
   }
 
-  let reading = false;
-  async function readRemote(force = false) {
-    if (prefs?.source !== "remote" || reading) return;
+  async function syncOnce() {
     const target = share();
     if (!target) return;
-    reading = true;
+    const scope = target.key;
     const now = clock();
-    const signal = AbortSignal.timeout(20_000);
+    if (now - (failedAt[scope] ?? 0) < RETRY_MS) return;
+    // Act on the prefs as saved now: another window, or a click while this
+    // waited for the lock, may have changed them.
+    let saved = loadPrefs(storage) ?? prefs;
+    if (!saved) return;
+    if (saved.source === "builtin" && saved.share && !saved.shareScope) {
+      // Shared before pins existed: pin where it is now.
+      saved = pinTo(saved, scope);
+      setSaved(saved);
+    }
+    const signal = AbortSignal.timeout(WRITE_MS);
+    const owed = saved.pendingWithdrawals.find((w) => w.scope === scope);
+    if (owed && saved.shareScope !== scope) {
+      try {
+        await target.store.remove(owed.deviceId, signal);
+        const after = loadPrefs(storage) ?? saved;
+        setSaved({ ...after, pendingWithdrawals: after.pendingWithdrawals.filter((w) => w.scope !== scope) });
+        if (readCache(storage, scope)) clearCache(storage);
+      } catch {
+        failedAt[scope] = now; // retried; Settings shows it pending meanwhile
+      }
+      return;
+    }
+    if (saved.source !== "builtin" || !saved.share || saved.shareScope !== scope) return;
+    const next = buildSnapshot({ id: saved.deviceId, name: saved.deviceName }, records(), deriveView(records(), now), now);
+    if (!shouldPublish(readCache(storage, scope), next, now)) return;
+    try {
+      await target.store.publish(next, signal);
+      storage.setItem(CACHE_KEY, JSON.stringify({ scope, at: now, key: snapshotKey(next) }));
+    } catch {
+      failedAt[scope] = now;
+    }
+  }
+
+  function setSaved(next) {
+    prefs = next;
+    savePrefs(storage, next);
+  }
+
+  // Remote reads: each read is numbered, and only the newest applies, so a
+  // slow read from before a community or device change can't overwrite the
+  // new state.
+  let readSeq = 0;
+  function resetRemote() {
+    readSeq++;
+    picked = null;
+    remote = { status: "loading", snapshot: null };
+    publish();
+  }
+
+  async function readRemote(force = false) {
+    if (prefs?.source !== "remote") return;
+    const target = share();
+    if (!target) return;
+    const mine = ++readSeq;
+    const now = clock();
+    const signal = AbortSignal.timeout(WRITE_MS);
+    let next;
+    let nextPicked = picked;
     try {
       let found = null;
       const pinned = prefs.remoteDevice;
@@ -135,50 +210,51 @@ export function createStore({
         if (!found) {
           const devices = (await target.store.list(signal)).filter((d) => d.device.id !== prefs.deviceId);
           found = devices[0] ?? null;
-          picked = found ? { id: found.device.id, at: now } : null;
+          nextPicked = found ? { id: found.device.id, at: now } : null;
         }
       }
-      remote = found ? { status: "ok", snapshot: found } : { status: "none", snapshot: null };
+      next = found ? { status: "ok", snapshot: found } : { status: "none", snapshot: null };
     } catch {
-      remote = { status: remote.snapshot ? "ok" : "error", snapshot: remote.snapshot };
-    } finally {
-      reading = false;
+      next = { status: remote.snapshot ? "ok" : "error", snapshot: remote.snapshot };
     }
+    if (mine !== readSeq) return; // superseded
+    picked = nextPicked;
+    remote = next;
     publish();
   }
 
   async function check() {
     await ensurePrefs();
-    if (prefs.source !== "builtin") return;
-    const changed = await Promise.all(collectors.map((c) => c.collector.poll().catch(() => false)));
-    if (changed.some(Boolean)) publish();
-    await publishShare();
+    if (prefs.source === "builtin") {
+      const changed = await Promise.all(collectors.map((c) => c.collector.poll().catch(() => false)));
+      if (changed.some(Boolean)) publish();
+    }
+    // Also in remote mode: a withdrawal may still be owed.
+    await sync();
   }
 
   /** Saves new prefs and acts on what changed. */
+  /**
+   * Saves a change and acts on it. `share: true` (or `shareHere: true`)
+   * pins sharing to the selected community; `share: false`, or showing
+   * another device instead, withdraws the pinned snapshot.
+   */
   async function setPrefs(change) {
     await ensurePrefs();
-    const before = prefs;
-    prefs = { ...prefs, ...change };
-    savePrefs(storage, prefs);
-    if (prefs.remoteDevice !== before.remoteDevice || prefs.source !== before.source) {
-      picked = null;
-      remote = { status: "loading", snapshot: null };
+    const before = loadPrefs(storage) ?? prefs;
+    const { share: shareOn, shareHere, ...rest } = change;
+    let next = { ...before, ...rest };
+    const scope = currentScope();
+    if (shareOn === true || shareHere === true) {
+      if (!scope) throw new Error("Connect to a community to share from it.");
+      next = pinTo(next, scope);
+      clearCache(storage);
+    } else if (shareOn === false || (next.source === "remote" && before.share)) {
+      next = unpin(next);
     }
-    publish();
-    const wasSharing = before.source === "builtin" && before.share;
-    const sharing = prefs.source === "builtin" && prefs.share;
-    if (wasSharing && !sharing) {
-      // Turning sharing off withdraws this device's snapshot.
-      try {
-        await share()?.store.remove(prefs.deviceId, AbortSignal.timeout(20_000));
-        storage.removeItem?.(PUBLISHED_KEY);
-      } catch {
-        // The record stays until sharing is turned on and off again.
-      }
-    } else if (sharing && (!wasSharing || prefs.deviceName !== before.deviceName)) {
-      storage.removeItem?.(PUBLISHED_KEY); // publish at the next check
-    }
+    setSaved(next);
+    if (next.remoteDevice !== before.remoteDevice || next.source !== before.source) resetRemote();
+    else publish();
     await check();
     await readRemote(true);
   }
@@ -215,10 +291,10 @@ export function createStore({
         const key = `${snap.status}|${snap.scope ?? ""}|${snap.generation ?? ""}`;
         if (key === relayKey) return;
         relayKey = key;
-        picked = null;
         // Another community's snapshot is not this one's.
-        if (prefs?.source === "remote") remote = { status: "loading", snapshot: null };
+        if (prefs?.source === "remote") resetRemote();
         void readRemote(true);
+        void sync(); // publish there, or finish a withdrawal owed there
       }) ?? (() => {});
     void check().then(() => readRemote());
     // Polls carry on while Buzz is hidden, as the tray's did while its panel

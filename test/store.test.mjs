@@ -136,19 +136,6 @@ test("a remote view never picks its own device", async () => {
   assert.equal(viewer.snapshot().state.remote.status, "none");
 });
 
-test("switching community publishes there at once", async () => {
-  const one = fakeSession();
-  const two = fakeSession();
-  const relay = fakeRelay(one);
-  const s = createStore({ host: fakeHost(CLAUDE_FILES), storage: fakeStorage(), relay, clock: clockAt(T0), locks: null, newId });
-  await s.check();
-  await s.setPrefs({ share: true });
-  await s.check();
-  Object.assign(relay.state, { session: two, scope: "wss://two" });
-  await s.check();
-  assert.equal(two.events.length, 1);
-});
-
 test("prefs persist across a reload", async () => {
   const storage = fakeStorage();
   const s = createStore({ host: fakeHost(CLAUDE_FILES), storage, relay: null, clock: clockAt(T0), locks: null, newId });
@@ -158,4 +145,196 @@ test("prefs persist across a reload", async () => {
   const again = createStore({ host: fakeHost(), storage, relay: null, clock: clockAt(T0), locks: null, newId });
   assert.equal(again.snapshot().prefs.deviceName, "Desk");
   assert.equal(again.snapshot().prefs.source, "builtin");
+});
+
+// --- Sharing is pinned to one community -----------------------------------
+
+const live = async (session) => {
+  const viewer = createStore({ host: fakeHost(), storage: fakeStorage(), relay: fakeRelay(session), clock: clockAt(T0), locks: null, newId });
+  await viewer.check();
+  await viewer.readRemote();
+  return viewer.snapshot().state.remote.status;
+};
+const select = (relay, session, scope) => Object.assign(relay.state, { session, scope });
+const desktopIn = (session, over = {}) => {
+  const relay = fakeRelay(session);
+  const clock = clockAt(T0);
+  const storage = fakeStorage();
+  const store = createStore({ host: fakeHost(CLAUDE_FILES), storage, relay, clock, locks: null, newId, ...over });
+  return { relay, clock, storage, store };
+};
+
+test("another community gets nothing: no publish, no channel", async () => {
+  const a = fakeSession();
+  const b = fakeSession();
+  const { relay, clock, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  select(relay, b, "wss://two");
+  for (const t of [20_000, 200_000, 16 * 60_000]) {
+    clock.now = T0 + t;
+    await store.check();
+  }
+  assert.equal(b.created.length, 0);
+  assert.equal(b.events.length, 0);
+  assert.equal(store.snapshot().prefs.shareScope, `wss://one|${VIEWER}`);
+});
+
+test("turning sharing off while a publish is in flight still ends withdrawn", async () => {
+  const a = fakeSession();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const realPublish = a.configArtifactWriter.publish;
+  let first = true;
+  a.configArtifactWriter.publish = async (event) => {
+    if (first) {
+      first = false;
+      await gate;
+    }
+    return realPublish(event);
+  };
+  const { store } = desktopIn(a);
+  await store.check();
+  const on = store.setPrefs({ share: true }); // its publish waits on the gate
+  await new Promise((r) => setTimeout(r, 0));
+  const off = store.setPrefs({ share: false });
+  release();
+  await Promise.all([on, off]);
+  assert.equal(tag(a.events.at(-1), "op"), "delete");
+  assert.equal(await live(a), "none");
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
+});
+
+test("Share here instead: the old community's snapshot is withdrawn when it is next open", async () => {
+  const a = fakeSession();
+  const b = fakeSession();
+  const { relay, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  select(relay, b, "wss://two");
+  await store.setPrefs({ shareHere: true });
+  assert.equal(b.events.length, 1); // published in B at once
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://one|${VIEWER}`]);
+  assert.equal(await live(a), "ok"); // still readable until A is open again
+  select(relay, a, "wss://one");
+  await store.check();
+  assert.equal(await live(a), "none");
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
+});
+
+test("A → B → A before A's delete: A is not deleted and republishes unchanged figures", async () => {
+  const a = fakeSession();
+  const b = fakeSession();
+  const { relay, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  const inA = a.events.length;
+  select(relay, b, "wss://two");
+  await store.setPrefs({ shareHere: true });
+  select(relay, a, "wss://one");
+  await store.setPrefs({ shareHere: true });
+  assert.equal(a.events.some((e) => tag(e, "op") === "delete"), false);
+  assert.equal(a.events.length, inA + 1); // the cache was cleared, so it published
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://two|${VIEWER}`]);
+});
+
+test("a withdrawal that fails is kept and retried", async () => {
+  const a = fakeSession();
+  const { clock, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  const realPublish = a.configArtifactWriter.publish;
+  a.configArtifactWriter.publish = async () => {
+    throw new Error("Relay offline");
+  };
+  await store.setPrefs({ share: false });
+  assert.equal(store.snapshot().prefs.pendingWithdrawals.length, 1);
+  assert.equal(await live(a), "ok");
+  a.configArtifactWriter.publish = realPublish;
+  clock.now = T0 + 30_000; // inside the retry wait
+  await store.check();
+  assert.equal(store.snapshot().prefs.pendingWithdrawals.length, 1);
+  clock.now = T0 + 61_000;
+  await store.check();
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
+  assert.equal(await live(a), "none");
+});
+
+test("a rename publishes, but only after the 180 s floor", async () => {
+  const a = fakeSession();
+  const { clock, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  const n = a.events.length;
+  clock.now = T0 + 60_000;
+  await store.setPrefs({ deviceName: "Office" });
+  assert.equal(a.events.length, n);
+  clock.now = T0 + 181_000;
+  await store.check();
+  assert.equal(a.events.length, n + 1);
+  assert.ok(a.events.at(-1).content.includes("Office"));
+});
+
+test("a slow read from the old community can't overwrite the new one's state", async () => {
+  const a = fakeSession();
+  const b = fakeSession();
+  // Something shared in A, so a read there finds it.
+  const { store: desk } = desktopIn(a);
+  await desk.check();
+  await desk.setPrefs({ share: true });
+
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const slowRead = a.snapshotRead;
+  a.snapshotRead = async (...args) => {
+    await gate;
+    return slowRead(...args);
+  };
+  const relay = fakeRelay(a);
+  const listeners = [];
+  relay.subscribe = (fn) => (listeners.push(fn), () => {});
+  const viewer = createStore({ host: fakeHost(), storage: fakeStorage(), relay, clock: clockAt(T0), locks: null, newId });
+  await viewer.check();
+  const pending = viewer.readRemote();
+  await new Promise((r) => setTimeout(r, 0));
+  select(relay, b, "wss://two");
+  await viewer.readRemote(true); // B has nothing shared
+  assert.equal(viewer.snapshot().state.remote.status, "none");
+  release();
+  await pending;
+  assert.equal(viewer.snapshot().state.remote.status, "none");
+});
+
+test("sharing again right after a confirmed withdrawal publishes unchanged figures at once", async () => {
+  const a = fakeSession();
+  const { clock, store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  clock.now = T0 + 30_000;
+  await store.setPrefs({ share: false });
+  assert.equal(await live(a), "none");
+  clock.now = T0 + 40_000;
+  await store.setPrefs({ share: true });
+  assert.equal(await live(a), "ok");
+});
+
+test("re-pinning a community while its withdrawal is in flight ends shared there", async () => {
+  const a = fakeSession();
+  const { store } = desktopIn(a);
+  await store.check();
+  await store.setPrefs({ share: true });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const realPublish = a.configArtifactWriter.publish;
+  a.configArtifactWriter.publish = async (event) => {
+    if (tag(event, "op") === "delete") await gate;
+    return realPublish(event);
+  };
+  const off = store.setPrefs({ share: false }); // the delete waits on the gate
+  await new Promise((r) => setTimeout(r, 0));
+  const on = store.setPrefs({ share: true });
+  release();
+  await Promise.all([off, on]);
+  assert.equal(await live(a), "ok");
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
 });

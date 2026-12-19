@@ -204,10 +204,30 @@ export function createComponents(React, useView, store) {
     );
   }
 
+  // "wss://relay.example.com|<viewer>" -> "relay.example.com"
+  const community = (scope) => {
+    const origin = String(scope ?? "").split("|")[0];
+    try {
+      return new URL(origin).host || origin;
+    } catch {
+      return origin || "another community";
+    }
+  };
+
   function Settings() {
-    const prefs = React.useSyncExternalStore(store.subscribe, () => store.snapshot().prefs);
+    const snap = React.useSyncExternalStore(store.subscribe, store.snapshot);
+    const prefs = snap.prefs;
+    const [error, setError] = React.useState("");
     if (!prefs) return note("Loading…");
     const builtin = prefs.source === "builtin";
+    const act = (change) => {
+      setError("");
+      store.setPrefs(change).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    };
+    const elsewhere = prefs.share && prefs.shareScope && snap.scope && prefs.shareScope !== snap.scope;
+    const pending = prefs.pendingWithdrawals.map((w) =>
+      note(`Removal pending in ${community(w.scope)}: finishes the next time that community is selected.`),
+    );
     return h(
       "div",
       { style: { display: "flex", flexDirection: "column", gap: 18 } },
@@ -215,8 +235,8 @@ export function createComponents(React, useView, store) {
         "div",
         { style: field },
         label("Show usage from"),
-        h(Choice, { name: "usage-source", checked: builtin, onChange: () => void store.setPrefs({ source: "builtin" }) }, "This device"),
-        h(Choice, { name: "usage-source", checked: !builtin, onChange: () => void store.setPrefs({ source: "remote" }) }, "Another of my devices"),
+        h(Choice, { name: "usage-source", checked: builtin, onChange: () => act({ source: "builtin" }) }, "This device"),
+        h(Choice, { name: "usage-source", checked: !builtin, onChange: () => act({ source: "remote" }) }, "Another of my devices"),
         note(
           builtin
             ? "This device reads the Claude Code and Codex sign-ins here and checks their usage every 3 minutes. Collect on one device per account: the Claude usage endpoint allows about one check per 2½ minutes, shared with Claude Code's /usage."
@@ -227,11 +247,24 @@ export function createComponents(React, useView, store) {
         h(
           "div",
           { style: field },
-          h(Choice, { type: "checkbox", checked: prefs.share, onChange: (on) => void store.setPrefs({ share: on }) }, "Share with my other devices"),
-          note(
-            "Publishes this device's percentages and reset times, never a sign-in, to a private channel only you are in, in the community selected now. A device showing it needs the same community selected.",
+          h(
+            Choice,
+            { type: "checkbox", checked: prefs.share, onChange: (on) => act({ share: on }) },
+            prefs.share && prefs.shareScope ? `Share with my other devices, in ${community(prefs.shareScope)}` : "Share with my other devices",
           ),
+          note(
+            "Publishes this device's percentages and reset times, never a sign-in, to a private channel only you are in, in the community selected when you turn it on. It shares only while that community is selected, and a device showing it needs it selected too.",
+          ),
+          elsewhere &&
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", gap: 8 } },
+              note(`You're in ${community(snap.scope)} now, so nothing is shared.`),
+              h("button", { type: "button", onClick: () => act({ shareHere: true }) }, "Share here instead"),
+            ),
         ),
+      ...pending,
+      error && h("span", { role: "alert", style: text(12, "--text-warning") }, error),
       !builtin && h("div", { style: field }, label("Device"), h(DevicePicker, { prefs })),
       h("div", { style: field }, label("This device's name"), h(DeviceName, { value: prefs.deviceName }), note("Shown on your other devices.")),
     );

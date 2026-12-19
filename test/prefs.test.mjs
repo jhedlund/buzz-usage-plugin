@@ -25,6 +25,8 @@ test("saved prefs are validated", () => {
   assert.deepEqual(parsePrefs(JSON.stringify({ source: "x", share: "yes", deviceId: ID, deviceName: " Desk\ntop ", remoteDevice: "" })), {
     source: "builtin",
     share: false,
+    shareScope: null,
+    pendingWithdrawals: [],
     deviceId: ID,
     deviceName: "Desk top",
     remoteDevice: null,
