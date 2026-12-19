@@ -36,6 +36,29 @@ that polls it, such as the ai-usage-hud tray app, beside this card.
 **Platforms.** Windows and Linux. On macOS Claude Code keeps its token in the
 Keychain, so only Codex shows there.
 
+## Showing another device's usage
+
+On a device without Claude Code or Codex, the card can show the usage another
+of your devices collects. In **Settings → AI usage**:
+
+- On the device that collects, keep **Show usage from: This device** and turn
+  on **Share with my other devices**.
+- On the other device, choose **Another of my devices**. It shows the newest
+  shared device unless you pick one.
+
+The collecting device publishes a small record: its name, the percentages and
+reset times, and when it read them. Never a sign-in. The record goes to a
+private channel only you are in, in the community selected at the time, so
+both devices need the same community selected. It is published when a
+whole-number percentage, a reset time or staleness changes, at most every
+3 minutes, and at least every 15 minutes, so a viewer can tell the device is
+still running. A reading more than 30 minutes old shows as not live. Every
+publish is a kept revision on the relay: roughly 100 to 300 a day per sharing
+device. Turning sharing off withdraws the record.
+
+A first run picks **This device** when it finds a Claude Code or Codex sign-in,
+and **Another of my devices** otherwise.
+
 ## Install
 
 In Buzz, open **Settings → Plugins → Manage plugins → Add**, choose a Git

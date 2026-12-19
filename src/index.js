@@ -1,13 +1,15 @@
 // AI Usage: Claude Code and Codex usage limits in a Buzz sidebar card.
 //
-// The card collects them itself: each source reads its CLI's sign-in file and
-// asks the vendor's usage endpoint, on the schedule in sources/schedule.js.
+// On a device with the CLIs, the card collects them itself: each source reads
+// its CLI's sign-in file and asks the vendor's usage endpoint, on the schedule
+// in sources/schedule.js. It can share that reading through the relay
+// (share.js), and a device without them can show another device's.
 
 import { createStore } from "./store.js";
 import { createComponents } from "./ui.js";
 import { deriveView, headerMetadata } from "./view.js";
 
-export const inject = ["react", "host"];
+export const inject = ["react", "host", "relay", "settingsCards"];
 
 export function apply(ctx) {
   const sections = ctx.reflect.get("sidebarSections");
@@ -15,7 +17,7 @@ export function apply(ctx) {
   if (!sections?.registerCard || !ctx.host?.readFile || !ctx.host?.request) return;
 
   const React = ctx.react;
-  const store = createStore(ctx.host, window.localStorage);
+  const store = createStore({ host: ctx.host, storage: window.localStorage, relay: ctx.relay });
   ctx.effect(() => store.start());
 
   // Memoised on the snapshot, so every subscriber shares one derivation and
@@ -31,7 +33,8 @@ export function apply(ctx) {
     return lastView;
   };
   const useView = () => React.useSyncExternalStore(store.subscribe, currentView);
-  const { Bars, Body } = createComponents(React, useView);
+  const { Bars, Body, Settings } = createComponents(React, useView, store);
+  ctx.settingsCards?.register({ id: "usage", title: "AI usage", component: Settings });
 
   const card = { id: "usage", title: "AI usage", icon: React.createElement(Bars), component: Body };
   // Percentages beside the title, so a collapsed card still says the numbers.

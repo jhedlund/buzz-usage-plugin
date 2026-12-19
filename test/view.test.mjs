@@ -168,3 +168,39 @@ test("a stale bar at 1-4% still draws a visible outline", () => {
   assert.equal(barFill(100, true, 22).width, 21);
   assert.equal(barFill(0, true, 22), null);
 });
+
+import { remoteNote } from "../src/view.js";
+
+const shared = (over = {}) => ({
+  device: { id: "d", name: "Desktop" },
+  publishedAt: T0,
+  claude: { data: claudeRecord().data, at: T0 - 10 * min, stale: false },
+  codex: null,
+  ...over,
+});
+
+test("another device's snapshot: its rows, its stale verdict, no 'as of' per row", () => {
+  // fetchedAt is 10 minutes old, but the publisher says it isn't stale.
+  const v = deriveView({ remote: { status: "ok", snapshot: shared() } }, T0 + 1 * min);
+  assert.equal(v.claude.rows[0].note, "resets in 59m");
+  assert.equal(v.bars[0].stale, false);
+  assert.equal(v.codex, null);
+  assert.equal(remoteNote(v.remote, T0 + 1 * min), `from Desktop - as of ${hhmm(T0)}`);
+  const stale = deriveView({ remote: { status: "ok", snapshot: shared({ claude: { ...shared().claude, stale: true } }) } }, T0);
+  assert.equal(stale.bars[0].stale, true);
+});
+
+test("a snapshot older than 30 minutes is not live and draws hollow", () => {
+  const now = T0 + 31 * min;
+  const v = deriveView({ remote: { status: "ok", snapshot: shared() } }, now);
+  assert.equal(v.remote.live, false);
+  assert.equal(v.bars[0].stale, true);
+  assert.equal(remoteNote(v.remote, now), `from Desktop - not live since ${hhmm(T0)} (31m ago)`);
+});
+
+test("no shared device says how to share one", () => {
+  const v = deriveView({ remote: { status: "none" } }, T0);
+  assert.equal(v.empty, true);
+  assert.ok(remoteNote(v.remote, T0).startsWith("No shared device in this community."));
+  assert.equal(remoteNote(deriveView({ remote: { status: "loading" } }, T0).remote, T0), "Looking for a shared device…");
+});

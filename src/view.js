@@ -2,6 +2,7 @@
 // clock. Pure, so the rules can be checked without a host.
 
 import { REFRESH_S } from "./sources/schedule.js";
+import { LIVE_MS } from "./share.js";
 
 // Same colours as the ai-usage-hud tray, so the card reads the same at a glance.
 const OK = "rgb(122, 190, 240)";
@@ -70,16 +71,19 @@ export function failureNote(record, app, now) {
 
 // One vendor's group, or null when this device has no sign-in for it.
 // rowsOf(data, now) gives { name, pct, reset } per limit.
+// A record from another device's snapshot carries that device's own `stale`
+// verdict and no failure: the header line says where and when it is from.
 function group(record, app, now, rowsOf) {
   if (!record || record.absent) return null;
-  const failure = failureNote(record, app, now);
+  const remote = record.remote === true;
+  const failure = remote ? "" : failureNote(record, app, now);
   if (!record.data) {
     return { plan: "", rows: [], message: failure || "checking…", bar: null };
   }
   const age = now - record.at;
   // Panel rule (Update-Claude): only say "as of" once the figure has outlived
   // the live poll cycle, so a backoff doesn't flag fresh data.
-  const stale = age > record.interval * 1.5 * 1000;
+  const stale = !remote && age > record.interval * 1.5 * 1000;
   const rows = rowsOf(record.data, now).map((row, i) => {
     const notes = [];
     if (row.reset !== null)
@@ -93,7 +97,9 @@ function group(record, app, now, rowsOf) {
     rows,
     message: rows.length ? "" : failure || "no limits reported",
     // Tray rule (Get-TrayState): hollow once older than 2 x nominal refresh.
-    bar: rows.length ? { pct: Math.max(...rows.map((r) => r.pct)), stale: age > 2 * REFRESH_S * 1000 } : null,
+    bar: rows.length
+      ? { pct: Math.max(...rows.map((r) => r.pct)), stale: remote ? record.stale : age > 2 * REFRESH_S * 1000 }
+      : null,
   };
 }
 
@@ -116,14 +122,54 @@ function codexRows(data, now) {
   });
 }
 
-// state: { claude: record, codex: record }, as the collectors keep them.
+// A snapshot from another device as collector-shaped records.
+export function remoteRecords(snapshot, live) {
+  const record = (vendor) =>
+    vendor
+      ? { remote: true, absent: false, data: vendor.data, at: vendor.at, stale: vendor.stale || !live, failure: null }
+      : { remote: true, absent: true };
+  return { claude: record(snapshot.claude), codex: record(snapshot.codex) };
+}
+
+// state: { claude, codex } as the collectors keep them; or, showing another
+// device, { remote: { status, snapshot? } } where status is "loading",
+// "ok", "none" (nothing shared in this community) or "error".
 export function deriveView(state, now) {
-  const claude = group(state.claude, "Claude Code", now, claudeRows);
-  const codex = group(state.codex, "Codex", now, codexRows);
+  let records = state;
+  let remote = null;
+  if (state.remote) {
+    const { status, snapshot } = state.remote;
+    if (status === "ok" && snapshot) {
+      const live = now - snapshot.publishedAt < LIVE_MS;
+      remote = { status, name: snapshot.device.name, publishedAt: snapshot.publishedAt, live };
+      records = remoteRecords(snapshot, live);
+    } else {
+      remote = { status };
+      records = {};
+    }
+  }
+  const claude = group(records.claude, "Claude Code", now, claudeRows);
+  const codex = group(records.codex, "Codex", now, codexRows);
   const bars = [];
   if (claude?.bar) bars.push({ name: "Claude", ...claude.bar });
   if (codex?.bar) bars.push({ name: "Codex", ...codex.bar });
-  return { claude, codex, bars, empty: !claude && !codex };
+  return { claude, codex, bars, remote, empty: !claude && !codex };
+}
+
+// The remote header line, or the reason there is nothing to show.
+export function remoteNote(remote, now) {
+  if (!remote) return "";
+  switch (remote.status) {
+    case "ok":
+      return `from ${remote.name} - ${remote.live ? "as of" : "not live since"} ${hhmm(remote.publishedAt)}` +
+        (remote.live ? "" : ` (${span(now - remote.publishedAt)} ago)`);
+    case "loading":
+      return "Looking for a shared device…";
+    case "none":
+      return "No shared device in this community. Turn on sharing in Settings on a device that runs Claude Code or Codex, with this community selected.";
+    default:
+      return "Couldn't read shared usage. Retrying.";
+  }
 }
 
 // One bar's fill in the icon. Rounds up like the tray, so any usage shows. A

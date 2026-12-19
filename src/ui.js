@@ -1,9 +1,9 @@
 // The card's React parts. React comes from the host, so these are made per
 // plugin revision rather than imported.
 
-import { barFill, pctColor } from "./view.js";
+import { barFill, pctColor, remoteNote } from "./view.js";
 
-export function createComponents(React, useView) {
+export function createComponents(React, useView, store) {
   const h = React.createElement;
 
   // The tray glyph: one bar per vendor, Claude on top, filled to that vendor's
@@ -119,19 +119,123 @@ export function createComponents(React, useView) {
 
   function Body() {
     const view = useView();
+    const now = store.snapshot().now;
+    const from = view.remote && remoteNote(view.remote, now);
+    const warn = view.remote && (view.remote.status !== "ok" || !view.remote.live);
+    const fromLine = from && h("span", { role: "status", style: text(11, warn ? "--text-warning" : "--text-tertiary") }, from);
     if (view.empty)
       return h(
-        "p",
-        { style: text(12, "--text-secondary", { margin: 0 }) },
-        "No Claude Code or Codex sign-in found on this device.",
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "var(--space-2)" } },
+        fromLine ||
+          h(
+            "p",
+            { style: text(12, "--text-secondary", { margin: 0 }) },
+            "No Claude Code or Codex sign-in found on this device. To show another device's usage, choose it in Settings → AI usage.",
+          ),
       );
     return h(
       "div",
       { style: { display: "flex", flexDirection: "column", gap: "var(--space-2)" } },
+      fromLine,
       view.claude && h(Group, { title: "Claude", plan: view.claude.plan, rows: view.claude.rows, message: view.claude.message }),
       view.codex && h(Group, { title: "Codex", plan: view.codex.plan, rows: view.codex.rows, message: view.codex.message }),
     );
   }
 
-  return { Bars, Body };
+  const field = { display: "flex", flexDirection: "column", gap: 6 };
+  const note = (children) => h("p", { style: text(12, "--text-tertiary", { margin: 0 }) }, children);
+  const label = (children) => h("span", { style: text(13, "--text-primary", { fontWeight: 600 }) }, children);
+
+  function Choice({ checked, onChange, children, type = "radio", name }) {
+    return h(
+      "label",
+      { style: { display: "flex", alignItems: "center", gap: 8, cursor: "pointer", ...text(13, "--text-primary") } },
+      h("input", { type, name, checked, onChange: (e) => onChange(e.target.checked) }),
+      children,
+    );
+  }
+
+  function DeviceName({ value }) {
+    const [draft, setDraft] = React.useState(value);
+    React.useEffect(() => setDraft(value), [value]);
+    const save = () => {
+      const name = draft.trim();
+      if (name && name !== value) void store.setPrefs({ deviceName: name });
+      else setDraft(value);
+    };
+    return h("input", {
+      type: "text",
+      value: draft,
+      maxLength: 60,
+      "aria-label": "This device's name",
+      onChange: (e) => setDraft(e.target.value),
+      onBlur: save,
+      onKeyDown: (e) => e.key === "Enter" && save(),
+      style: { maxWidth: 280, padding: "4px 8px", ...text(13, "--text-primary") },
+    });
+  }
+
+  function DevicePicker({ prefs }) {
+    const [devices, setDevices] = React.useState(null);
+    React.useEffect(() => {
+      let live = true;
+      store.devices().then(
+        (list) => live && setDevices(list.filter((d) => d.device.id !== prefs.deviceId)),
+        () => live && setDevices([]),
+      );
+      return () => {
+        live = false;
+      };
+    }, [prefs.deviceId]);
+    const options = devices ?? [];
+    const pinned = prefs.remoteDevice;
+    return h(
+      "select",
+      {
+        value: pinned ?? "",
+        "aria-label": "Device to show",
+        onChange: (e) => void store.setPrefs({ remoteDevice: e.target.value || null }),
+        style: { maxWidth: 280, padding: "4px 8px", ...text(13, "--text-primary") },
+      },
+      h("option", { value: "" }, "Newest shared device"),
+      ...options.map((d) => h("option", { key: d.device.id, value: d.device.id }, d.device.name || d.device.id.slice(0, 8))),
+      pinned && !options.some((d) => d.device.id === pinned) && h("option", { value: pinned }, "Chosen device (not shared now)"),
+    );
+  }
+
+  function Settings() {
+    const prefs = React.useSyncExternalStore(store.subscribe, () => store.snapshot().prefs);
+    if (!prefs) return note("Loading…");
+    const builtin = prefs.source === "builtin";
+    return h(
+      "div",
+      { style: { display: "flex", flexDirection: "column", gap: 18 } },
+      h(
+        "div",
+        { style: field },
+        label("Show usage from"),
+        h(Choice, { name: "usage-source", checked: builtin, onChange: () => void store.setPrefs({ source: "builtin" }) }, "This device"),
+        h(Choice, { name: "usage-source", checked: !builtin, onChange: () => void store.setPrefs({ source: "remote" }) }, "Another of my devices"),
+        note(
+          builtin
+            ? "This device reads the Claude Code and Codex sign-ins here and checks their usage every 3 minutes. Collect on one device per account: the Claude usage endpoint allows about one check per 2½ minutes, shared with Claude Code's /usage."
+            : "Shows the usage another device shares. Nothing is checked from this device.",
+        ),
+      ),
+      builtin &&
+        h(
+          "div",
+          { style: field },
+          h(Choice, { type: "checkbox", checked: prefs.share, onChange: (on) => void store.setPrefs({ share: on }) }, "Share with my other devices"),
+          note(
+            "Publishes this device's percentages and reset times, never a sign-in, to a private channel only you are in, in the community selected now. A device showing it needs the same community selected.",
+          ),
+        ),
+      !builtin && h("div", { style: field }, label("Device"), h(DevicePicker, { prefs })),
+      h("div", { style: field }, label("This device's name"), h(DeviceName, { value: prefs.deviceName }), note("Shown on your other devices.")),
+    );
+  }
+
+  return { Bars, Body, Settings };
 }
