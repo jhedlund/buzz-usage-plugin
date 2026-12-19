@@ -25,11 +25,27 @@ export const codex = {
     };
   },
 
+  // The answer must carry a rate_limit key, null included (a plan without
+  // limits). Anything else, such as {"error": ...}, is not a reading.
   parse(body) {
-    if (!body || typeof body !== "object") return null;
-    const rate = body.rate_limit ?? null;
-    const windows = [rate?.primary_window, rate?.secondary_window].filter(Boolean).map(codexWindow);
+    if (!body || typeof body !== "object" || !Object.hasOwn(body, "rate_limit")) return null;
+    const rate = body.rate_limit;
+    if (rate !== null && typeof rate !== "object") return null;
+    const windows = [rate?.primary_window, rate?.secondary_window]
+      .filter((w) => w && typeof w === "object")
+      .map(codexWindow);
     return { plan: typeof body.plan_type === "string" ? body.plan_type : "", windows };
+  },
+
+  // A stored reading, keeping only the fields this build writes.
+  restore(data) {
+    if (!Array.isArray(data?.windows)) return null;
+    return {
+      plan: typeof data.plan === "string" ? data.plan : "",
+      windows: data.windows
+        .filter((w) => w && typeof w === "object")
+        .map((w) => ({ name: w.name, used_percent: w.used_percent, resets_at: w.resets_at })),
+    };
   },
 };
 

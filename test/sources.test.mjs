@@ -5,9 +5,9 @@ import { claude } from "../src/sources/claude.js";
 import { codex, codexWindowName } from "../src/sources/codex.js";
 
 test("Claude credentials need an access token", () => {
+  // Only the token: subscriptionType and every other field stay in the file.
   assert.deepEqual(claude.credentials({ claudeAiOauth: { accessToken: "tok", subscriptionType: "max" } }), {
     token: "tok",
-    plan: "max",
   });
   assert.equal(claude.credentials({ claudeAiOauth: {} }), null);
   assert.equal(claude.credentials({}), null);
@@ -15,7 +15,7 @@ test("Claude credentials need an access token", () => {
 });
 
 test("the Claude request carries the token only in Authorization", () => {
-  const { url, headers } = claude.request({ token: "tok", plan: "max" });
+  const { url, headers } = claude.request({ token: "tok" });
   assert.equal(url, "https://api.anthropic.com/api/oauth/usage");
   assert.equal(headers.Authorization, "Bearer tok");
   assert.equal(headers["anthropic-beta"], "oauth-2025-04-20");
@@ -36,14 +36,13 @@ test("Claude limits keep only the drawn fields", () => {
     ],
     other: 1,
   };
-  assert.deepEqual(claude.parse(body, { plan: "max" }), {
-    plan: "max",
+  assert.deepEqual(claude.parse(body), {
     limits: [
       { kind: "session", percent: 16, resets_at: "2026-12-18T01:00:00Z" },
       { kind: "weekly_scoped", percent: 4, resets_at: null, scope: { model: { display_name: "Fable" } } },
     ],
   });
-  assert.equal(claude.parse({ error: "x" }, { plan: "" }), null);
+  assert.equal(claude.parse({ error: "x" }), null);
 });
 
 test("Codex credentials need both the token and the account id", () => {
@@ -102,6 +101,23 @@ test("Codex maps one window", () => {
 test("Codex with no rate_limit has no windows, which is not a failure", () => {
   assert.deepEqual(codex.parse({ plan_type: "free", rate_limit: null }), { plan: "free", windows: [] });
   assert.equal(codex.parse(null), null);
+});
+
+test("a Codex answer without a rate_limit key is not a reading", () => {
+  assert.equal(codex.parse({ error: "oops" }), null);
+  assert.equal(codex.parse({ plan_type: "plus" }), null);
+  assert.equal(codex.parse({ plan_type: "plus", rate_limit: "x" }), null);
+});
+
+test("restoring a stored reading keeps only the fields this build writes", () => {
+  assert.deepEqual(claude.restore({ plan: "PLAN-MARKER", limits: [{ kind: "session", percent: 5, resets_at: null }] }), {
+    limits: [{ kind: "session", percent: 5, resets_at: null }],
+  });
+  assert.equal(claude.restore({ plan: "max" }), null);
+  assert.deepEqual(codex.restore({ plan: "plus", windows: [{ name: "Week", used_percent: 1, resets_at: null, x: 1 }] }), {
+    plan: "plus",
+    windows: [{ name: "Week", used_percent: 1, resets_at: null }],
+  });
 });
 
 test("Codex window names follow the tray", () => {

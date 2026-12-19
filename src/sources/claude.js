@@ -13,7 +13,8 @@ export const claude = {
     const oauth = obj?.claudeAiOauth;
     const token = oauth?.accessToken;
     if (typeof token !== "string" || !token) return null;
-    return { token, plan: typeof oauth.subscriptionType === "string" ? oauth.subscriptionType : "" };
+    // Only the token: no other field of the credentials file goes anywhere.
+    return { token };
   },
 
   request(cred) {
@@ -28,14 +29,23 @@ export const claude = {
   },
 
   // Keeps only what the card draws, so nothing else the endpoint adds is stored.
-  parse(body, cred) {
+  parse(body) {
     if (!Array.isArray(body?.limits)) return null;
-    const limits = body.limits.filter(Boolean).map((l) => ({
+    return { limits: limitsOf(body.limits) };
+  },
+
+  restore(data) {
+    return Array.isArray(data?.limits) ? { limits: limitsOf(data.limits) } : null;
+  },
+};
+
+function limitsOf(list) {
+  return list
+    .filter((l) => l && typeof l === "object")
+    .map((l) => ({
       kind: l.kind,
       percent: l.percent,
       resets_at: l.resets_at,
       ...(l.scope?.model?.display_name ? { scope: { model: { display_name: l.scope.model.display_name } } } : {}),
     }));
-    return { plan: cred.plan, limits };
-  },
-};
+}

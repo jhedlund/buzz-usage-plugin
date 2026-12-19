@@ -14,7 +14,6 @@ const claudeRecord = (over = {}) => ({
   failure: null,
   absent: false,
   data: {
-    plan: "max",
     limits: [
       { kind: "session", percent: 16, resets_at: iso(T0 + 60 * min) },
       { kind: "weekly_all", percent: 6, resets_at: iso(T0 + 6 * 24 * 60 * min) },
@@ -49,7 +48,7 @@ test("fresh Claude rows match the panel's labels and countdowns", () => {
   assert.equal(v.claude.rows[0].note, "resets in 59m");
   assert.equal(v.claude.rows[1].note, "resets in 5d 23h");
   assert.equal(v.claude.rows[2].note, "resets in now");
-  assert.equal(v.claude.plan, "max");
+  assert.equal(v.claude.plan, ""); // no Claude plan: it would come from the credentials file
 });
 
 test("bars follow each vendor's worst limit, Claude first", () => {
@@ -108,6 +107,11 @@ test("an expired sign-in says which app to open", () => {
     none.bars.map((b) => b.name),
     ["Codex"],
   );
+});
+
+test("an unreadable sign-in before any reading says it couldn't check", () => {
+  const rec = claudeRecord({ data: null, at: null, failure: "error", nextPoll: T0 + 3 * min });
+  assert.equal(deriveView(state({ claude: rec }), T0).claude.message, "couldn't check - retry in 3m");
 });
 
 test("before the first reading a group says it is checking", () => {

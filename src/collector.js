@@ -31,7 +31,10 @@ export function readRecord(storage, source, now) {
   const at = Number(saved?.at);
   const good = Number.isFinite(at) && saved?.data && typeof saved.data === "object";
   const failure = ["rate", "auth", "error"].includes(saved?.failure) ? saved.failure : null;
-  return { ...schedule, at: good ? at : null, data: good ? saved.data : null, failure };
+  // Through the source's own filter, so a field an older build stored (such as
+  // a plan read from a credentials file) is dropped on the way in.
+  const data = good ? source.restore(saved.data) : null;
+  return { ...schedule, at: data ? at : null, data, failure };
 }
 
 function writeRecord(storage, source, record) {
@@ -71,9 +74,14 @@ export async function findCredentials(host, source) {
   return unreadable ? { error: true } : { absent: true };
 }
 
-export function createCollector({ host, storage, source, clock = Date.now }) {
+// Web Locks, so only one Buzz window polls a source at a time. Where the API
+// is missing, the slot written to storage before each request is the guard.
+const defaultLocks = () => globalThis.navigator?.locks ?? null;
+
+export function createCollector({ host, storage, source, clock = Date.now, locks = defaultLocks() }) {
   let record = { ...readRecord(storage, source, clock()), absent: false };
   let busy = false;
+  const lockName = `jhedlund.usage-hud.poll.${source.key}`;
 
   // Another window may have polled since: its record wins if it is newer.
   function adopt(now) {
@@ -89,49 +97,70 @@ export function createCollector({ host, storage, source, clock = Date.now }) {
     if (busy) return false;
     busy = true;
     try {
-      const now = clock();
-      const adopted = adopt(now);
-      if (now < record.nextPoll) return adopted;
-
-      const found = await findCredentials(host, source);
-      if (found.absent || found.error) {
-        // No network call: look for the sign-in again after one refresh.
-        const changed = record.absent !== Boolean(found.absent);
-        record = { ...record, absent: Boolean(found.absent), nextPoll: now + REFRESH_S * 1000 };
-        return changed || adopted;
-      }
-
-      // Claim the slot before the request, so another window that looks now
-      // waits for this poll instead of making its own.
-      record = { ...record, absent: false, nextPoll: now + record.interval * 1000 };
-      writeRecord(storage, source, record);
-
-      const { url, headers } = source.request(found.cred);
-      let outcome = "error";
-      let data = null;
-      try {
-        const response = await host.request({ url, headers, timeoutMs: REQUEST_MS });
-        if (response.status === 200) {
-          data = source.parse(JSON.parse(response.body), found.cred);
-          outcome = data ? "ok" : "error";
-        } else {
-          outcome = outcomeOf(response.status);
-        }
-      } catch {
-        outcome = "error";
-      }
-
-      const done = clock();
-      record = {
-        ...record,
-        ...nextSchedule(record, outcome, done),
-        ...(outcome === "ok" ? { at: done, data, failure: null } : { failure: outcome }),
-      };
-      writeRecord(storage, source, record);
-      return true;
+      if (!locks) return await pollLocked();
+      // A window that doesn't get the lock skips this check rather than
+      // queueing: the holder's result reaches it through storage.
+      return await locks.request(lockName, { ifAvailable: true }, (lock) =>
+        lock ? pollLocked() : adopt(clock()),
+      );
     } finally {
       busy = false;
     }
+  }
+
+  async function pollLocked() {
+    let now = clock();
+    const adopted = adopt(now);
+    if (now < record.nextPoll) return adopted;
+
+    const found = await findCredentials(host, source);
+    if (found.absent) {
+      // No network call: look for the sign-in again after one refresh.
+      const changed = !record.absent;
+      record = { ...record, absent: true, nextPoll: now + REFRESH_S * 1000 };
+      return changed || adopted;
+    }
+    if (found.error) {
+      // Present but unreadable: say so, keep the last reading, retry later.
+      const changed = record.absent || record.failure !== "error";
+      record = { ...record, absent: false, failure: "error", nextPoll: now + REFRESH_S * 1000 };
+      return changed || adopted;
+    }
+
+    // Look again after the file read: without Web Locks, a sibling window may
+    // have claimed the slot meanwhile. Still best effort there.
+    now = clock();
+    if (adopt(now) && now < record.nextPoll) return true;
+
+    // Claim the slot before the request, so another window that looks now
+    // waits for this poll instead of making its own, and a reload
+    // mid-request doesn't send a second one.
+    record = { ...record, absent: false, nextPoll: now + record.interval * 1000 };
+    writeRecord(storage, source, record);
+
+    const { url, headers } = source.request(found.cred);
+    let outcome = "error";
+    let data = null;
+    try {
+      const response = await host.request({ url, headers, timeoutMs: REQUEST_MS });
+      if (response.status === 200) {
+        data = source.parse(JSON.parse(response.body));
+        outcome = data ? "ok" : "error";
+      } else {
+        outcome = outcomeOf(response.status);
+      }
+    } catch {
+      outcome = "error";
+    }
+
+    const done = clock();
+    record = {
+      ...record,
+      ...nextSchedule(record, outcome, done),
+      ...(outcome === "ok" ? { at: done, data, failure: null } : { failure: outcome }),
+    };
+    writeRecord(storage, source, record);
+    return true;
   }
 
   return {
