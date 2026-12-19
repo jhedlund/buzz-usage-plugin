@@ -37,7 +37,7 @@ function fakeStorage(map = new Map()) {
     removeItem: (k) => map.delete(k),
   };
 }
-function fakeRelay(session, scope = "wss://one") {
+function fakeRelay(session, scope = `wss://one:${VIEWER}`) {
   const state = { status: "ready", session, viewer: VIEWER, scope, generation: 1 };
   return { state, snapshot: () => state, subscribe: () => () => {} };
 }
@@ -170,14 +170,14 @@ test("another community gets nothing: no publish, no channel", async () => {
   const { relay, clock, store } = desktopIn(a);
   await store.check();
   await store.setPrefs({ share: true });
-  select(relay, b, "wss://two");
+  select(relay, b, `wss://two:${VIEWER}`);
   for (const t of [20_000, 200_000, 16 * 60_000]) {
     clock.now = T0 + t;
     await store.check();
   }
   assert.equal(b.created.length, 0);
   assert.equal(b.events.length, 0);
-  assert.equal(store.snapshot().prefs.shareScope, `wss://one|${VIEWER}`);
+  assert.equal(store.snapshot().prefs.shareScope, `wss://one:${VIEWER}|${VIEWER}`);
 });
 
 test("turning sharing off while a publish is in flight still ends withdrawn", async () => {
@@ -211,12 +211,12 @@ test("Share here instead: the old community's snapshot is withdrawn when it is n
   const { relay, store } = desktopIn(a);
   await store.check();
   await store.setPrefs({ share: true });
-  select(relay, b, "wss://two");
+  select(relay, b, `wss://two:${VIEWER}`);
   await store.setPrefs({ shareHere: true });
   assert.equal(b.events.length, 1); // published in B at once
-  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://one|${VIEWER}`]);
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://one:${VIEWER}|${VIEWER}`]);
   assert.equal(await live(a), "ok"); // still readable until A is open again
-  select(relay, a, "wss://one");
+  select(relay, a, `wss://one:${VIEWER}`);
   await store.check();
   assert.equal(await live(a), "none");
   assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
@@ -229,13 +229,13 @@ test("A → B → A before A's delete: A is not deleted and republishes unchange
   await store.check();
   await store.setPrefs({ share: true });
   const inA = a.events.length;
-  select(relay, b, "wss://two");
+  select(relay, b, `wss://two:${VIEWER}`);
   await store.setPrefs({ shareHere: true });
-  select(relay, a, "wss://one");
+  select(relay, a, `wss://one:${VIEWER}`);
   await store.setPrefs({ shareHere: true });
   assert.equal(a.events.some((e) => tag(e, "op") === "delete"), false);
   assert.equal(a.events.length, inA + 1); // the cache was cleared, so it published
-  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://two|${VIEWER}`]);
+  assert.deepEqual(store.snapshot().prefs.pendingWithdrawals.map((w) => w.scope), [`wss://two:${VIEWER}|${VIEWER}`]);
 });
 
 test("a withdrawal that fails is kept and retried", async () => {
@@ -297,7 +297,7 @@ test("a slow read from the old community can't overwrite the new one's state", a
   await viewer.check();
   const pending = viewer.readRemote();
   await new Promise((r) => setTimeout(r, 0));
-  select(relay, b, "wss://two");
+  select(relay, b, `wss://two:${VIEWER}`);
   await viewer.readRemote(true); // B has nothing shared
   assert.equal(viewer.snapshot().state.remote.status, "none");
   release();
@@ -337,4 +337,53 @@ test("re-pinning a community while its withdrawal is in flight ends shared there
   await Promise.all([off, on]);
   assert.equal(await live(a), "ok");
   assert.deepEqual(store.snapshot().prefs.pendingWithdrawals, []);
+});
+
+// --- A settings write that fails -------------------------------------------
+
+const failingWrites = (storage) => {
+  const real = storage.setItem;
+  storage.failing = false;
+  storage.setItem = (k, v) => {
+    if (storage.failing && k === PREFS_KEY) throw new Error("QuotaExceededError");
+    return real(k, v);
+  };
+  return storage;
+};
+
+test("turning sharing off when the save fails still stops sharing and deletes", async () => {
+  const a = fakeSession();
+  const storage = failingWrites(fakeStorage());
+  const { clock, store } = desktopIn(a, { storage });
+  await store.check();
+  await store.setPrefs({ share: true });
+  storage.failing = true;
+  await store.setPrefs({ share: false });
+  assert.equal(store.snapshot().unsaved, true);
+  assert.equal(JSON.parse(storage.map.get(PREFS_KEY)).share, true); // the old consent is still stored
+  assert.equal(tag(a.events.at(-1), "op"), "delete");
+  const n = a.events.length;
+  clock.now = T0 + 16 * 60_000; // past the heartbeat: nothing more goes out
+  await store.check();
+  assert.equal(a.events.length, n);
+  assert.equal(await live(a), "none");
+  // Retry lands once storage accepts writes again.
+  storage.failing = false;
+  await store.retrySave();
+  assert.equal(store.snapshot().unsaved, false);
+  assert.equal(JSON.parse(storage.map.get(PREFS_KEY)).share, false);
+});
+
+test("turning sharing on when the save fails shares nothing", async () => {
+  const a = fakeSession();
+  const storage = failingWrites(fakeStorage());
+  const { store } = desktopIn(a, { storage });
+  await store.check();
+  storage.failing = true;
+  await store.setPrefs({ share: true });
+  assert.equal(store.snapshot().unsaved, true);
+  assert.equal(a.events.length, 0);
+  storage.failing = false;
+  await store.retrySave();
+  assert.equal(a.events.length, 1);
 });

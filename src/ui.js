@@ -1,6 +1,7 @@
 // The card's React parts. React comes from the host, so these are made per
 // plugin revision rather than imported.
 
+import { communityLabel } from "./share.js";
 import { barFill, pctColor, remoteNote } from "./view.js";
 
 export function createComponents(React, useView, store) {
@@ -204,15 +205,7 @@ export function createComponents(React, useView, store) {
     );
   }
 
-  // "wss://relay.example.com|<viewer>" -> "relay.example.com"
-  const community = (scope) => {
-    const origin = String(scope ?? "").split("|")[0];
-    try {
-      return new URL(origin).host || origin;
-    } catch {
-      return origin || "another community";
-    }
-  };
+  const community = communityLabel;
 
   function Settings() {
     const snap = React.useSyncExternalStore(store.subscribe, store.snapshot);
@@ -264,6 +257,17 @@ export function createComponents(React, useView, store) {
             ),
         ),
       ...pending,
+      snap.unsaved &&
+        h(
+          "div",
+          { role: "alert", style: { display: "flex", alignItems: "center", gap: 8 } },
+          h(
+            "span",
+            { style: text(12, "--text-warning") },
+            "Couldn't save this setting. This window follows it, and stops sharing if that is what you chose; other Buzz windows keep the old setting until it saves.",
+          ),
+          h("button", { type: "button", onClick: () => store.retrySave() }, "Retry"),
+        ),
       error && h("span", { role: "alert", style: text(12, "--text-warning") }, error),
       !builtin && h("div", { style: field }, label("Device"), h(DevicePicker, { prefs })),
       h("div", { style: field }, label("This device's name"), h(DeviceName, { value: prefs.deviceName }), note("Shown on your other devices.")),

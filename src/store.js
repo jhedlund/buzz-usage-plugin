@@ -71,7 +71,10 @@ export function createStore({
     storageKey: storageKey(source),
     collector: createCollector({ host, storage, source, clock, locks }),
   }));
+  // This window's latest intent. When a save fails (`unsaved`), it differs
+  // from the stored prefs, and consent fails closed: sharing needs both.
   let prefs = loadPrefs(storage);
+  let unsaved = false;
   let remote = { status: "loading", snapshot: null };
   let picked = null; // { id, at }: the device an unpinned remote view settled on
   const failedAt = {}; // ledger key -> when its last write failed
@@ -80,11 +83,11 @@ export function createStore({
   const records = () => Object.fromEntries(collectors.map((c) => [c.key, c.collector.record()]));
   const state = () => (prefs?.source === "remote" ? { remote } : records());
   const currentScope = () => share()?.key ?? null;
-  let snapshot = { state: state(), now: clock(), prefs, scope: null };
+  let snapshot = { state: state(), now: clock(), prefs, scope: null, unsaved };
   const listeners = new Set();
 
   const publish = () => {
-    snapshot = { state: state(), now: clock(), prefs, scope: currentScope() };
+    snapshot = { state: state(), now: clock(), prefs, scope: currentScope(), unsaved };
     for (const listener of listeners) listener();
   };
 
@@ -107,8 +110,7 @@ export function createStore({
     const found = await Promise.all(sources.map((s) => findCredentials(host, s)));
     // Unreadable counts as present: a sign-in exists, it just can't be read now.
     const probe = Object.fromEntries(sources.map((s, i) => [s.key, !found[i].absent]));
-    prefs = loadPrefs(storage) ?? initialPrefs(probe, newId(), platform);
-    savePrefs(storage, prefs);
+    setSaved(loadPrefs(storage) ?? initialPrefs(probe, newId(), platform));
     publish();
   }
 
@@ -142,29 +144,32 @@ export function createStore({
     const scope = target.key;
     const now = clock();
     if (now - (failedAt[scope] ?? 0) < RETRY_MS) return;
-    // Act on the prefs as saved now: another window, or a click while this
-    // waited for the lock, may have changed them.
-    let saved = loadPrefs(storage) ?? prefs;
-    if (!saved) return;
-    if (saved.source === "builtin" && saved.share && !saved.shareScope) {
+    // Act on the prefs as saved now (another window, or a click while this
+    // waited for the lock, may have changed them) and on this window's intent.
+    // Publishing needs both to say so; a withdrawal either one owes runs.
+    if (!prefs) return;
+    let saved = unsaved ? loadPrefs(storage) ?? prefs : (prefs = loadPrefs(storage) ?? prefs);
+    if (!unsaved && saved.source === "builtin" && saved.share && !saved.shareScope) {
       // Shared before pins existed: pin where it is now.
-      saved = pinTo(saved, scope);
-      setSaved(saved);
+      setSaved(pinTo(saved, scope));
+      saved = prefs;
     }
+    const sharesHere = (p) => p.source === "builtin" && p.share && p.shareScope === scope;
+    const publishing = sharesHere(saved) && sharesHere(prefs);
     const signal = AbortSignal.timeout(WRITE_MS);
-    const owed = saved.pendingWithdrawals.find((w) => w.scope === scope);
-    if (owed && saved.shareScope !== scope) {
+    const owed = [...prefs.pendingWithdrawals, ...saved.pendingWithdrawals].find((w) => w.scope === scope);
+    if (owed && !publishing) {
       try {
         await target.store.remove(owed.deviceId, signal);
-        const after = loadPrefs(storage) ?? saved;
-        setSaved({ ...after, pendingWithdrawals: after.pendingWithdrawals.filter((w) => w.scope !== scope) });
+        const base = unsaved ? prefs : loadPrefs(storage) ?? prefs;
+        setSaved({ ...base, pendingWithdrawals: base.pendingWithdrawals.filter((w) => w.scope !== scope) });
         if (readCache(storage, scope)) clearCache(storage);
       } catch {
         failedAt[scope] = now; // retried; Settings shows it pending meanwhile
       }
       return;
     }
-    if (saved.source !== "builtin" || !saved.share || saved.shareScope !== scope) return;
+    if (!publishing) return;
     const next = buildSnapshot({ id: saved.deviceId, name: saved.deviceName }, records(), deriveView(records(), now), now);
     if (!shouldPublish(readCache(storage, scope), next, now)) return;
     try {
@@ -177,7 +182,14 @@ export function createStore({
 
   function setSaved(next) {
     prefs = next;
-    savePrefs(storage, next);
+    unsaved = !savePrefs(storage, next);
+  }
+
+  /** The Settings card's Retry for a save that failed. */
+  async function retrySave() {
+    if (prefs) setSaved(prefs);
+    publish();
+    await sync();
   }
 
   // Remote reads: each read is numbered, and only the newest applies, so a
@@ -241,7 +253,7 @@ export function createStore({
    */
   async function setPrefs(change) {
     await ensurePrefs();
-    const before = loadPrefs(storage) ?? prefs;
+    const before = unsaved ? prefs : loadPrefs(storage) ?? prefs;
     const { share: shareOn, shareHere, ...rest } = change;
     let next = { ...before, ...rest };
     const scope = currentScope();
@@ -275,7 +287,7 @@ export function createStore({
     };
     const onStorage = (event) => {
       if (event.key === PREFS_KEY) {
-        prefs = loadPrefs(storage) ?? prefs;
+        if (!unsaved) prefs = loadPrefs(storage) ?? prefs;
         publish();
         return;
       }
@@ -321,6 +333,7 @@ export function createStore({
     check,
     readRemote,
     setPrefs,
+    retrySave,
     devices,
     snapshot: () => snapshot,
     subscribe(listener) {

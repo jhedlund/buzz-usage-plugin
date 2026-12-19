@@ -188,3 +188,13 @@ test("heads ignores other artifact types", () => {
   assert.equal(heads([e("x", 1), e("x", 2), e("y", 1, "other")]).length, 1);
   assert.equal(heads([e("x", 1), e("x", 2)])[0].created_at, 2);
 });
+
+import { communityLabel } from "../src/share.js";
+
+test("community labels come from Buzz's origin:viewer partition", () => {
+  const viewer = "f".repeat(64);
+  assert.equal(communityLabel(`wss://relay.example.com:${viewer}|${viewer}`), "relay.example.com");
+  assert.equal(communityLabel(`wss://relay.example.com:4433:${viewer}|${viewer}`), "relay.example.com:4433");
+  assert.equal(communityLabel(`wss://relay.example.com|${viewer}`), "relay.example.com");
+  assert.equal(communityLabel(""), "another community");
+});

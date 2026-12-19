@@ -115,6 +115,24 @@ export function shouldPublish(last, next, now) {
   return since >= MIN_PUBLISH_MS && last.key !== snapshotKey(next);
 }
 
+/**
+ * A community's name for display, from a share scope key: "<partition>|<viewer>",
+ * where Buzz's partition is "<relay origin>:<viewer>" (relay/partition.ts).
+ * Origins may contain ":" (a port); the viewer suffix is stripped, not split.
+ */
+export function communityLabel(key) {
+  const text = String(key ?? "");
+  const bar = text.lastIndexOf("|");
+  const partition = bar < 0 ? text : text.slice(0, bar);
+  const viewer = bar < 0 ? "" : text.slice(bar + 1);
+  const origin = viewer && partition.endsWith(`:${viewer}`) ? partition.slice(0, -(viewer.length + 1)) : partition;
+  try {
+    return new URL(origin).host || origin;
+  } catch {
+    return origin || "another community";
+  }
+}
+
 const isConflict = (message) => /^conflict:|artifact head changed|artifact identity is taken/.test(message);
 const reason = (error) =>
   error?.reason?.toString() ?? (error instanceof Error ? error.message : String(error));

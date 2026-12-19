@@ -66,10 +66,12 @@ export function loadPrefs(storage) {
   }
 }
 
+/** Whether the write landed; a full or unavailable storage throws. */
 export function savePrefs(storage, prefs) {
   try {
     storage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    return true;
   } catch {
-    // Unavailable storage: the choice lasts until reload.
+    return false;
   }
 }
