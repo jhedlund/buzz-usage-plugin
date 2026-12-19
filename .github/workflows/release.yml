@@ -1,0 +1,62 @@
+# Builds the plugin on every push to main and publishes the built files to the
+# `release` branch, which Buzz installs from (Settings → Plugins → Add, Git
+# repository, reference `release`). Buzz checks it hourly and offers Update.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      # npm install, not ci: the lockfile is made on Windows and can lack the
+      # bundler's Linux binaries.
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+
+      - run: npm run build
+
+      - name: Publish dist/ to the release branch
+        env:
+          SOURCE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          out="$RUNNER_TEMP/release"
+          if git ls-remote --exit-code --heads origin release >/dev/null; then
+            git worktree add "$out" origin/release
+            git -C "$out" checkout -B release
+          else
+            git worktree add --detach "$out"
+            git -C "$out" checkout --orphan release
+          fi
+          git -C "$out" rm -rfq --ignore-unmatch .
+          git -C "$out" clean -fdq
+          cp dist/manifest.json dist/plugin.js "$out/"
+          git -C "$out" add manifest.json plugin.js
+          if git -C "$out" diff --cached --quiet; then
+            echo "Build unchanged; nothing to publish."
+            exit 0
+          fi
+          git -C "$out" commit -q -m "Build of ${SOURCE}"
+          git -C "$out" push origin release
