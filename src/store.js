@@ -148,16 +148,22 @@ export function createStore({
     // waited for the lock, may have changed them) and on this window's intent.
     // Publishing needs both to say so; a withdrawal either one owes runs.
     if (!prefs) return;
-    let saved = unsaved ? loadPrefs(storage) ?? prefs : (prefs = loadPrefs(storage) ?? prefs);
-    if (!unsaved && saved.source === "builtin" && saved.share && !saved.shareScope) {
+    // `stored` is only what storage actually holds; never this window's intent
+    // standing in for it.
+    let stored = loadPrefs(storage);
+    if (!unsaved && stored) prefs = stored;
+    if (!unsaved && stored?.source === "builtin" && stored.share && !stored.shareScope) {
       // Shared before pins existed: pin where it is now.
-      setSaved(pinTo(saved, scope));
-      saved = prefs;
+      setSaved(pinTo(stored, scope));
+      stored = unsaved ? null : prefs;
     }
-    const sharesHere = (p) => p.source === "builtin" && p.share && p.shareScope === scope;
-    const publishing = sharesHere(saved) && sharesHere(prefs);
+    const sharesHere = (p) => !!p && p.source === "builtin" && p.share && p.shareScope === scope;
+    // Publishing needs a saved pin here that this window's intent agrees with,
+    // for the same device: so a device whose choice never saved shares nothing,
+    // and a reload can always find the device to withdraw.
+    const publishing = sharesHere(stored) && sharesHere(prefs) && stored.deviceId === prefs.deviceId;
     const signal = AbortSignal.timeout(WRITE_MS);
-    const owed = [...prefs.pendingWithdrawals, ...saved.pendingWithdrawals].find((w) => w.scope === scope);
+    const owed = [...prefs.pendingWithdrawals, ...(stored?.pendingWithdrawals ?? [])].find((w) => w.scope === scope);
     if (owed && !publishing) {
       try {
         await target.store.remove(owed.deviceId, signal);
@@ -170,7 +176,7 @@ export function createStore({
       return;
     }
     if (!publishing) return;
-    const next = buildSnapshot({ id: saved.deviceId, name: saved.deviceName }, records(), deriveView(records(), now), now);
+    const next = buildSnapshot({ id: stored.deviceId, name: stored.deviceName }, records(), deriveView(records(), now), now);
     if (!shouldPublish(readCache(storage, scope), next, now)) return;
     try {
       await target.store.publish(next, signal);

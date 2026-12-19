@@ -387,3 +387,22 @@ test("turning sharing on when the save fails shares nothing", async () => {
   await store.retrySave();
   assert.equal(a.events.length, 1);
 });
+
+test("cold start with storage that rejects writes publishes nothing until Retry lands", async () => {
+  const a = fakeSession();
+  const storage = failingWrites(fakeStorage());
+  storage.failing = true; // from the first launch
+  const { clock, store } = desktopIn(a, { storage });
+  await store.check();
+  assert.equal(store.snapshot().unsaved, true);
+  await store.setPrefs({ share: true });
+  clock.now = T0 + 16 * 60_000;
+  await store.check();
+  assert.equal(storage.map.has(PREFS_KEY), false);
+  assert.equal(a.events.length, 0);
+  storage.failing = false;
+  await store.retrySave();
+  assert.equal(store.snapshot().unsaved, false);
+  assert.equal(a.events.length, 1);
+  assert.equal(JSON.parse(storage.map.get(PREFS_KEY)).deviceId, store.snapshot().prefs.deviceId);
+});
