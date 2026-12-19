@@ -307,3 +307,24 @@ test("an unexpected Codex 200 keeps the prior reading and reports failure", asyn
   assert.equal(rec.data.windows[0].used_percent, 40);
   assert.equal(rec.interval, 180);
 });
+
+test("a signed-out window shows another window's newer reading without asking", async () => {
+  const files = {};
+  const host = fakeHost({ files });
+  const storage = fakeStorage();
+  const clock = clockAt(T0);
+  const a = createCollector({ host, storage, source: claude, clock, locks: null });
+  const b = createCollector({ host, storage, source: claude, clock, locks: null });
+  await a.poll();
+  await b.poll();
+  assert.equal(b.record().absent, true);
+
+  Object.assign(files, claudeFiles()); // signed in
+  clock.now = T0 + 181_000;
+  await a.poll();
+  assert.equal(host.requests.length, 1);
+  assert.equal(b.refresh(), true);
+  assert.equal(b.record().absent, false);
+  assert.equal(b.record().data.limits[0].percent, 16);
+  assert.equal(host.requests.length, 1);
+});

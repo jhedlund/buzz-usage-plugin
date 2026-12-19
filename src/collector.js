@@ -86,8 +86,11 @@ export function createCollector({ host, storage, source, clock = Date.now, locks
   // Another window may have polled since: its record wins if it is newer.
   function adopt(now) {
     const saved = readRecord(storage, source, now);
-    if (saved.nextPoll > record.nextPoll || (saved.at ?? 0) > (record.at ?? 0)) {
-      record = { ...saved, absent: record.absent };
+    const newerReading = (saved.at ?? 0) > (record.at ?? 0);
+    if (saved.nextPoll > record.nextPoll || newerReading) {
+      // A newer reading means the account is signed in somewhere this Buzz
+      // shares storage with, so this window stops treating it as absent.
+      record = { ...saved, absent: newerReading ? false : record.absent };
       return true;
     }
     return false;
